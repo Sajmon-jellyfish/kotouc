@@ -576,6 +576,7 @@ async function wake() {
   if (!want && lock) { lock.release(); lock = null; }
 }
 document.addEventListener('visibilitychange', () => {
+  if (!state) return; // data se ještě načítají, vykreslí je boot()
   if (document.hidden) { commit(); return; }
   const now = dkey(Date.now()); if (ui.seen !== now) { ui.seen = now; ui.day = now; const el = document.activeElement; if (!$('#sheet').open && !el?.matches('input,textarea')) render({ keep: true }); }
   tick(); wake(); navigator.serviceWorker?.getRegistration().then((r) => r?.update()).catch(() => {});

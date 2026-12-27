@@ -1,6 +1,6 @@
 // Uloží celou appku do telefonu, aby fungovala bez internetu.
 // Při každé změně souborů zvyš číslo verze, telefon si pak stáhne novou.
-const VERSION = 'kotouc-3';
+const VERSION = 'kotouc-4';
 const FILES = [
   './', 'index.html', 'app.css', 'app.js', 'logic.js', 'store.js', 'chart.js', 'exercises.js',
   'manifest.webmanifest', 'font-latin.woff2', 'font-latin-ext.woff2',

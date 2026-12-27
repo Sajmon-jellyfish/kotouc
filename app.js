@@ -211,15 +211,14 @@ function viewWorkout() {
   return `<header class="wk"><div><h1>${TYPES[a.type]}</h1><span class="mut" ${live ? 'id="timer"' : ''}>${live ? '' : shortDate(a.start)}</span></div><button class="btn small ${all ? 'main' : ''}" data-a="finish">${a.editing ? 'Uložit' : 'Ukončit'}</button></header>
   <div class="items">${a.items.map((it, i) => (i === a.open ? itemOpen(it, i) : itemClosed(it, i))).join('')}</div>
   ${a.items.length ? '' : '<p class="empty">Zatím tu nic není. Přidej první cvik.</p>'}
-  <button class="btn" data-a="addEx">${icon('plus')}Přidat cvik</button>
   ${all ? `<button class="btn main" data-a="finish">${a.editing ? 'Uložit změny' : 'Ukončit trénink'}</button>` : ''}
-  <button class="link danger" data-a="discard">${a.editing ? 'Zahodit změny' : 'Zahodit trénink'}</button>`;
+  <div class="foot"><button class="link" data-a="addEx">Přidat cvik</button><button class="link danger" data-a="discard">${a.editing ? 'Zahodit změny' : 'Zahodit trénink'}</button></div>`;
 }
 function itemClosed(it, i) {
   const ex = exo(it.ex); const n = doneN(it); const all = n === it.sets.length && n > 0;
   const top = topSet(it.sets.filter((s) => s.done));
-  const sub = n ? `${n} z ${it.sets.length} ${S(it.sets.length)}${top ? `, nejvíc ${setLabel(top)}` : ''}` : it.plan ? `${it.sets.length} ${S(it.sets.length)}, cíl ${fmt(it.plan.w)} kg × ${fmt(it.plan.r)}` : `${it.sets.length} ${S(it.sets.length)}, zatím bez váhy`;
-  return `<button class="item ${all ? 'isdone' : ''}" data-a="open" data-n="${i}"><span class="tickbox">${all ? icon('check') : n || ''}</span><span class="grow"><b>${esc(ex.name)}</b><small>${sub}</small></span></button>`;
+  const val = top ? setLabel(top) : it.plan ? setLabel(it.plan) : '';
+  return `<button class="item ${all ? 'isdone' : ''}" data-a="open" data-n="${i}"><span class="tickbox">${all ? icon('check') : n || ''}</span><b class="grow">${esc(ex.name)}</b><span class="mut end">${val}</span></button>`;
 }
 function plateArt(ex, w) {
   if (ex.load !== 'bar' || w == null) return '';
@@ -227,33 +226,36 @@ function plateArt(ex, w) {
   const cls = { 25: 'push', 20: 'pull', 15: 'legs', 10: 'upper', 5: 'lower', 2.5: 'lower', 1.25: 'lower' };
   return `<div class="load"><span class="stackart" aria-hidden="true">${p.plates.map((x) => `<i style="--c:var(--${cls[x]});height:${{ 25: 34, 20: 34, 15: 30, 10: 26, 5: 20, 2.5: 16, 1.25: 13 }[x]}px;width:${x >= 10 ? 9 : 6}px"></i>`).join('')}</span><span>Na každou stranu ${p.plates.map(fmt).join(' + ')}${p.rest ? `, chybí ${fmt(p.rest)}` : ''}</span></div>`;
 }
-/** Připomínka rozcvičovací série. Není to série tréninku, nikam se nezapisuje. */
-function warmRow(ex, w) {
-  const s = warmup(ex, w, state.settings.dumbbells);
-  const text = s ? setLabel(s) : ex.load === 'body' && w > 0 ? 'S vlastní váhou' : 'Lehce';
-  return `<div class="set warm"><span class="tickbox">R</span><span class="grow"><b>${text}</b><small>rozcvička, nezapisuje se</small></span></div>`;
+/** Podrobnosti pod „Více“: proč tahle váha, rozcvička (nezapisuje se), kotouče na osu, váha i s tělem. */
+function infoRows(ex, it, s) {
+  const edit = state.active.editing; const w = it.sets[0]?.w; const warm = warmup(ex, w, state.settings.dumbbells);
+  const bw = ex.load === 'body' && s.w != null ? bodyweightAt(state, state.active.start) : 0;
+  const line = (n, v) => `<div class="line"><span>${n}</span><b>${v}</b></div>`;
+  return `${edit ? '' : `<p class="why">${it.plan ? it.plan.why : 'Tenhle cvik ještě neznám. Zadej váhu a příště ti poradím.'}</p>`}
+  ${edit ? '' : line('Rozcvička <small>nezapisuje se</small>', warm ? setLabel(warm) : ex.load === 'body' && w > 0 ? 's vlastní váhou' : 'lehce')}
+  ${bw ? line('Váha i s tělem', `${fmt(bw + s.w)} kg`) : ''}${plateArt(ex, s.w)}`;
 }
+const setText = (x) => `${x.w == null ? '?' : fmt(x.w)} × ${fmt(x.r)}`;
 function itemOpen(it, i) {
-  const ex = exo(it.ex); const c = curSet(i); const s = it.sets[c]; const p = it.plan;
-  const bw = ex.load === 'body' ? bodyweightAt(state, state.active.start) : 0;
-  const compare = p ? `<div class="cmp"><div><small>${p.base ? 'Zadáno' : 'Minule'} ${dm(p.lastT)}</small><b>${fmt(p.lastW)} × ${fmt(p.lastR)}</b></div><div class="now ${p.kind}"><small>Dnes</small><b>${fmt(p.w)} × ${fmt(p.r)}</b></div></div><p class="why">${p.why}</p>`
-    : state.active.editing ? '' : '<p class="why">Tenhle cvik ještě neznám. Zadej váhu a příště ti poradím.</p>';
-  const rows = it.sets.map((x, j) => {
-    if (j === c) return panel(ex, x, i, j, bw);
-    const tag = [x.help ? `z toho ${fmt(x.help)} s pomocí` : '', x.x ? 's pomocí' : '', x.drop ? 'dropset' : ''].filter(Boolean).join(', ');
-    return `<button class="set ${x.done ? 'done' : ''}" data-a="editSet" data-n="${i}" data-j="${j}"><span class="tickbox">${x.done ? icon('check') : j + 1}</span><span class="grow"><b>${x.w == null ? '?' : fmt(x.w)} × ${fmt(x.r)}</b>${tag ? `<small>${tag}</small>` : ''}</span><span class="mut">${x.done ? 'upravit' : ''}</span></button>`;
+  const ex = exo(it.ex); const c = curSet(i); const p = it.plan; const diff = p ? Math.round((p.w - p.lastW) * 100) / 100 : 0;
+  const was = p ? `${p.base ? 'Zadáno' : 'Minule'} ${fmt(p.lastW)} × ${fmt(p.lastR)}${diff ? `<b class="${diff > 0 ? 'up' : ''}">${diff > 0 ? '↑ přidej' : '↓ uber'} ${fmt(Math.abs(diff))} kg</b>` : ''}`
+    : state.active.editing ? '' : 'Poprvé, zadej váhu';
+  const chips = it.sets.map((x, j) => {
+    const tag = [x.help || x.x ? 's pomocí' : '', x.drop ? 'drop' : ''].filter(Boolean).join(', ');
+    return `<button class="set ${x.done ? 'done' : ''}" data-a="editSet" data-n="${i}" data-j="${j}" ${j === c ? 'aria-current="step"' : ''}><span class="vh">Série ${j + 1}${x.done ? ', hotová' : ''}</span>${x.done ? `<span class="tickbox">${icon('check')}</span>` : ''}<b>${setText(x)}</b>${tag ? `<small>${tag}</small>` : ''}</button>`;
   }).join('');
   return `<section class="card"><header><h2>${esc(ex.name)}</h2><button class="ib" data-a="exMenu" data-n="${i}" aria-label="Možnosti cviku">${icon('dots')}</button></header>
-  ${compare}${plateArt(ex, s?.w ?? it.sets[0]?.w)}${it.note ? `<p class="why"><b>Poznámka:</b> ${esc(it.note)}</p>` : ''}
-  <div class="sets">${state.active.editing ? '' : warmRow(ex, it.sets[0]?.w)}${rows}</div>
-  <button class="link" data-a="addSet" data-n="${i}">Přidat sérii</button></section>`;
+  ${was ? `<p class="was">${was}</p>` : ''}${it.note ? `<p class="was">${esc(it.note)}</p>` : ''}
+  <div class="sets">${chips}<button class="set add" data-a="addSet" data-n="${i}" aria-label="Přidat sérii">${icon('plus')}</button></div>
+  ${c >= 0 ? panel(ex, it, i, c) : ''}</section>`;
 }
-function panel(ex, s, i, j, bw) {
-  return `<div class="panel" data-n="${i}" data-j="${j}"><p class="ptitle">Pracovní série ${j + 1}${bw && s.w != null ? `<span class="mut">s tělem ${fmt(bw + s.w)} kg</span>` : ''}</p>
+function panel(ex, it, i, j) {
+  const s = it.sets[j];
+  return `<div class="panel" data-n="${i}" data-j="${j}">
   <div class="steppers">${stepper('w', s.w, unit(ex), 'Váha')}${stepper('r', s.r, 'opakování', 'Opakování')}</div>
   <button class="btn main xl" data-a="doneSet">${icon('check')}${s.done ? 'Uložit sérii' : 'Hotovo'}</button>
-  ${ui.more ? `<div class="morebox"><div class="line"><span>Opakování s pomocí</span>${mini('help', s.help || 0)}</div><label class="line"><span>Dropset <small>zapiš váhu a opakování před prvním shozením</small></span><input type="checkbox" class="sw" data-i="drop" ${s.drop ? 'checked' : ''}></label><button class="link danger" data-a="delSet">Smazat sérii</button></div>`
-    : '<button class="link" data-a="more">S pomocí nebo dropset</button>'}</div>`;
+  <button class="link" data-a="more" aria-expanded="${ui.more}">${ui.more ? 'Méně' : 'Více'}</button>
+  ${ui.more ? `<div class="morebox"><div class="info">${infoRows(ex, it, s)}</div><div class="line"><span>Opakování s pomocí</span>${mini('help', s.help || 0)}</div><label class="line"><span>Dropset <small>zapiš váhu a opakování před prvním shozením</small></span><input type="checkbox" class="sw" data-i="drop" ${s.drop ? 'checked' : ''}></label><button class="link danger" data-a="delSet">Smazat sérii</button></div>` : ''}</div>`;
 }
 const stepper = (f, v, label, name) => `<div class="stepper"><button data-a="step" data-f="${f}" data-d="-1" aria-label="${name} méně">${icon('minus')}</button><label><input inputmode="decimal" data-i="setVal" data-f="${f}" value="${fmt(v)}" placeholder="?" aria-label="${name}"><small>${label}</small></label><button data-a="step" data-f="${f}" data-d="1" aria-label="${name} více">${icon('plus')}</button></div>`;
 const mini = (f, v) => `<span class="mini"><button data-a="step" data-f="${f}" data-d="-1" aria-label="Méně">${icon('minus')}</button><b>${fmt(v)}</b><button data-a="step" data-f="${f}" data-d="1" aria-label="Více">${icon('plus')}</button></span>`;
@@ -265,11 +267,8 @@ function setWeight(it, j, w) {
 /** Při psaní přepíše jen okolní texty, políčko zůstane na místě. */
 function patchSets(el) {
   const { it, s, ex } = target(el); const card = el.closest('.card');
-  const warm = $('.warm', card); if (warm) warm.outerHTML = warmRow(ex, it.sets[0]?.w);
-  card.querySelectorAll('.set[data-j]').forEach((r) => { const x = it.sets[+r.dataset.j]; $('b', r).textContent = `${x.w == null ? '?' : fmt(x.w)} × ${fmt(x.r)}`; });
-  const art = plateArt(ex, s.w); const old = $('.load', card);
-  if (old) { if (art) old.outerHTML = art; } else if (art) $('.sets', card).insertAdjacentHTML('beforebegin', art);
-  const sum = $('.ptitle .mut', card); if (sum) sum.textContent = s.w == null ? '' : `s tělem ${fmt(bodyweightAt(state, state.active.start) + s.w)} kg`;
+  card.querySelectorAll('.set[data-j]').forEach((r) => { $('b', r).textContent = setText(it.sets[+r.dataset.j]); });
+  const info = $('.info', card); if (info) info.innerHTML = infoRows(ex, it, s);
 }
 function tick() { const el = $('#timer'); if (el && state.active) el.textContent = hms(Date.now() - state.active.start); }
 
@@ -498,7 +497,7 @@ const A = {
   buildStart: () => { const b = ui.build; closeSheet(); startWorkout(b.t, null, b.ids); },
   open: (d) => { state.active.open = +d.n; ui.editSet = null; ui.more = false; commit(); render({ keep: true }); showOpen(); },
   editSet: (d) => { ui.editSet = [+d.n, +d.j]; ui.more = false; render({ keep: true }); },
-  more: () => { ui.more = true; render({ keep: true }); },
+  more: () => { ui.more = !ui.more; render({ keep: true }); },
   step: (d, el) => {
     const { it, j, s, ex } = target(el); const dir = +d.d; const db = state.settings.dumbbells;
     if (d.f === 'w') setWeight(it, j, dir > 0 ? nextWeight(ex, s.w ?? 0, db) : prevWeight(ex, s.w ?? 0, db));

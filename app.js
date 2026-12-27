@@ -2,6 +2,7 @@ import { TYPES, GROUPS, LOADS, DAY_GROUPS } from './exercises.js';
 import {
   dkey, fromKey, daysBetween, num, fmt, plural, ownReps, topSet, sessionsOf, recordOf, recommend, nextWeight, prevWeight,
   platesFor, heaviest, volume, newRecords, setLabel, hms, dur, e1rm, bodyweightAt, DAY,
+  warmup, knownIds, buildWorkout, nextFor,
 } from './logic.js';
 import { load, save, onSaveError, fresh, normalize, mergeHistory, parseFile, backupText } from './store.js';
 import { lineChart, shortDate } from './chart.js';
@@ -109,7 +110,7 @@ function viewOnboarding() {
   const last = ob.step === total - 1;
   const title = day.types.map((t) => TYPES[t]).join(' a ');
   return `<section class="ob">${bar}<h1>${title}: kolik teď zvedáš?</h1>
-  <p class="lead">Zadej běžnou pracovní sérii. ${state.workouts.length ? 'Co nezměníš, vezmu z historie.' : 'Prázdné cviky doplníš, až na ně přijde řada.'}</p>
+  <p class="lead">Zadej běžnou pracovní sérii, rozcvičovací nepočítej. ${state.workouts.length ? 'Co nezměníš, vezmu z historie.' : 'Prázdné cviky doplníš, až na ně přijde řada.'}</p>
   <div class="obrows">${day.ids.map((id) => {
     const ex = exo(id); const v = ob.touched[id] || obDefault(ex);
     return `<div class="obrow"><div class="obname"><b>${esc(ex.name)}</b><small>${v.hint || unit(ex)}</small><button class="ib sm" data-a="obRemove" data-id="${id}" aria-label="Odebrat ${esc(ex.name)}">${icon('x')}</button></div>
@@ -148,9 +149,9 @@ function viewHome() {
   ${backupDue() ? '<button class="note" data-a="backup"><b>Je čas na zálohu.</b> Klepni a ulož soubor do Souborů.</button>' : ''}
   <div class="barbell">${['push', 'pull', 'legs', 'upper', 'lower'].map((t) => {
     const l = lastOf(t);
-    return `<button class="plate" data-a="start" data-t="${t}" style="--c:var(--${t});--on:var(--on-${t})" aria-label="Začít ${TYPES[t]}${l ? `, naposledy ${ago(l.start)}` : ''}"><span class="edge"><b>${TYPES[t]}</b></span><small>${l ? ago(l.start) : 'poprvé'}</small></button>`;
+    return `<button class="plate" data-a="choose" data-t="${t}" style="--c:var(--${t});--on:var(--on-${t})" aria-label="Vybrat trénink ${TYPES[t]}${l ? `, naposledy ${ago(l.start)}` : ''}"><span class="edge"><b>${TYPES[t]}</b></span><small>${l ? ago(l.start) : 'poprvé'}</small></button>`;
   }).join('')}</div>
-  <p class="hint">Klepnutím na kotouč trénink začne.</p>
+  <p class="hint">Klepni na kotouč a vyber si trénink.</p>
   <button class="link" data-a="start" data-t="other">Začít prázdný trénink</button>
   ${last ? `<h2>Naposledy</h2><div class="list">${workoutRow(last)}</div>` : ''}`;
 }
@@ -160,18 +161,42 @@ function workoutRow(w) {
   return `<button class="row" data-a="detail" data-id="${w.id}"><span class="disc" style="--c:var(--${w.type})"></span><span class="grow"><b>${TYPES[w.type]}</b> <span class="mut">${dm(w.start)}</span><small>${names.length ? esc(names.join(', ')) : 'Bez zapsaných cviků'}</small></span>${meta ? `<span class="mut end">${meta}</span>` : ''}</button>`;
 }
 
+// ---------- výběr tréninku ----------
+const usable = (ids) => ids.filter((id) => exo(id) && !exo(id).archived);
+function openChoose(t) {
+  const names = (ids) => esc(ids.map((id) => exo(id).name).join(', '));
+  const classic = usable(state.routines[t]); const l = lastOf(t); const last = l ? usable(l.items.map((i) => i.ex)) : [];
+  const row = (a, title, sub) => `<button class="row wrap" data-a="${a}" data-t="${t}"><span class="disc" style="--c:var(--${t})"></span><span class="grow"><b>${title}</b><small>${sub}</small></span></button>`;
+  sheet(() => `${head(TYPES[t], 'Jaký trénink dnes pojedeš?')}<div class="list">
+  ${row('start', 'Klasický', names(classic) || 'Zatím bez cviků')}
+  ${last.length && last.join() !== classic.join() ? row('startLast', `Jako naposledy, ${ago(l.start)}`, names(last)) : ''}
+  ${row('build', 'Nový', 'Poskládám ti ho z různých cviků tak, aby na sebe navazovaly a nic nechybělo.')}</div>`);
+}
+const MODES = [['known', 'Moje cviky'], ['mix', 'Pár nových'], ['new', 'Hlavně nové']];
+function openBuild(t, mode = 'mix', avoid = []) {
+  ui.build = { t, mode, ids: buildWorkout(state, t, mode, { avoid }) };
+  const known = knownIds(state);
+  sheet(() => {
+    const { ids } = ui.build;
+    return `${head(`Nový ${TYPES[t]}`, 'Nové jsou cviky, které jsi aspoň 3 měsíce nejel')}
+    ${seg('buildMode', mode, MODES)}
+    <ul class="plain edit">${ids.map((id, i) => { const ex = exo(id); const s = sessionsOf(state, id).pop(); const top = s && topSet(s.sets); return `<li><b>${esc(ex.name)}<small>${[GROUPS[ex.group], known.has(id) ? '' : 'nový', top ? `naposledy ${setLabel({ w: top.w, r: ownReps(top) })}` : ''].filter(Boolean).join(', ')}</small></b><span><button class="btn small" data-a="buildSwap" data-n="${i}" aria-label="Vyměnit ${esc(ex.name)}">Vyměnit</button></span></li>`; }).join('')}</ul>
+    <div class="stack"><button class="btn main xl" data-a="buildStart">Začít trénink</button><button class="btn" data-a="buildAgain">Poskládat jinak</button><button class="link" data-a="choose" data-t="${t}">Zpět na výběr</button></div>`;
+  });
+}
+
 // ---------- trénink ----------
 function makeItem(id, t = Date.now()) {
   const ex = exo(id);
   const rec = recommend(state, ex, t, state.active?.id);
-  const sets = rec ? rec.sets.map((s) => ({ w: s.w, r: s.r })) : Array.from({ length: ex.sets || 3 }, () => ({ w: ex.load === 'body' ? 0 : null, r: ex.repMin }));
+  const sets = rec ? rec.sets.map((s) => ({ w: s.w, r: s.r })) : Array.from({ length: ex.sets || 2 }, () => ({ w: ex.load === 'body' ? 0 : null, r: ex.repMin }));
   return { ex: id, sets, plan: rec ? { kind: rec.kind, why: rec.why, w: heaviest(rec.sets).w, r: heaviest(rec.sets).r, lastW: rec.top.w, lastR: rec.top.r, lastT: rec.last.t, base: !!rec.last.baseline } : null };
 }
-function startWorkout(type, day) {
+function startWorkout(type, day, ids = state.routines[type]) {
   const back = day && day !== dkey(Date.now());
   const start = back ? fromKey(day) : Date.now();
   state.active = { id: uid(), type, start, back: !!back, items: [], open: 0 };
-  state.active.items = state.routines[type].filter((id) => exo(id) && !exo(id).archived).map((id) => makeItem(id, start));
+  state.active.items = usable(ids).map((id) => makeItem(id, start));
   ui.tab = 'train'; ui.editSet = null; ui.more = false; commit(); render();
 }
 const curSet = (i) => {
@@ -202,6 +227,12 @@ function plateArt(ex, w) {
   const cls = { 25: 'push', 20: 'pull', 15: 'legs', 10: 'upper', 5: 'lower', 2.5: 'lower', 1.25: 'lower' };
   return `<div class="load"><span class="stackart" aria-hidden="true">${p.plates.map((x) => `<i style="--c:var(--${cls[x]});height:${{ 25: 34, 20: 34, 15: 30, 10: 26, 5: 20, 2.5: 16, 1.25: 13 }[x]}px;width:${x >= 10 ? 9 : 6}px"></i>`).join('')}</span><span>Na každou stranu ${p.plates.map(fmt).join(' + ')}${p.rest ? `, chybí ${fmt(p.rest)}` : ''}</span></div>`;
 }
+/** Připomínka rozcvičovací série. Není to série tréninku, nikam se nezapisuje. */
+function warmRow(ex, w) {
+  const s = warmup(ex, w, state.settings.dumbbells);
+  const text = s ? setLabel(s) : ex.load === 'body' && w > 0 ? 'S vlastní váhou' : 'Lehce';
+  return `<div class="set warm"><span class="tickbox">R</span><span class="grow"><b>${text}</b><small>rozcvička, nezapisuje se</small></span></div>`;
+}
 function itemOpen(it, i) {
   const ex = exo(it.ex); const c = curSet(i); const s = it.sets[c]; const p = it.plan;
   const bw = ex.load === 'body' ? bodyweightAt(state, state.active.start) : 0;
@@ -214,14 +245,14 @@ function itemOpen(it, i) {
   }).join('');
   return `<section class="card"><header><h2>${esc(ex.name)}</h2><button class="ib" data-a="exMenu" data-n="${i}" aria-label="Možnosti cviku">${icon('dots')}</button></header>
   ${compare}${plateArt(ex, s?.w ?? it.sets[0]?.w)}${it.note ? `<p class="why"><b>Poznámka:</b> ${esc(it.note)}</p>` : ''}
-  <div class="sets">${rows}</div>
+  <div class="sets">${state.active.editing ? '' : warmRow(ex, it.sets[0]?.w)}${rows}</div>
   <button class="link" data-a="addSet" data-n="${i}">Přidat sérii</button></section>`;
 }
 function panel(ex, s, i, j, bw) {
-  return `<div class="panel" data-n="${i}" data-j="${j}"><p class="ptitle">Série ${j + 1}${bw && s.w != null ? `<span class="mut">s tělem ${fmt(bw + s.w)} kg</span>` : ''}</p>
+  return `<div class="panel" data-n="${i}" data-j="${j}"><p class="ptitle">Pracovní série ${j + 1}${bw && s.w != null ? `<span class="mut">s tělem ${fmt(bw + s.w)} kg</span>` : ''}</p>
   <div class="steppers">${stepper('w', s.w, unit(ex), 'Váha')}${stepper('r', s.r, 'opakování', 'Opakování')}</div>
   <button class="btn main xl" data-a="doneSet">${icon('check')}${s.done ? 'Uložit sérii' : 'Hotovo'}</button>
-  ${ui.more ? `<div class="morebox"><div class="line"><span>Opakování s pomocí</span>${mini('help', s.help || 0)}</div><label class="line"><span>Dropset <small>nepočítá se do doporučení</small></span><input type="checkbox" class="sw" data-i="drop" ${s.drop ? 'checked' : ''}></label><button class="link danger" data-a="delSet">Smazat sérii</button></div>`
+  ${ui.more ? `<div class="morebox"><div class="line"><span>Opakování s pomocí</span>${mini('help', s.help || 0)}</div><label class="line"><span>Dropset <small>zapiš váhu a opakování před prvním shozením</small></span><input type="checkbox" class="sw" data-i="drop" ${s.drop ? 'checked' : ''}></label><button class="link danger" data-a="delSet">Smazat sérii</button></div>`
     : '<button class="link" data-a="more">S pomocí nebo dropset</button>'}</div>`;
 }
 const stepper = (f, v, label, name) => `<div class="stepper"><button data-a="step" data-f="${f}" data-d="-1" aria-label="${name} méně">${icon('minus')}</button><label><input inputmode="decimal" data-i="setVal" data-f="${f}" value="${fmt(v)}" placeholder="?" aria-label="${name}"><small>${label}</small></label><button data-a="step" data-f="${f}" data-d="1" aria-label="${name} více">${icon('plus')}</button></div>`;
@@ -234,7 +265,8 @@ function setWeight(it, j, w) {
 /** Při psaní přepíše jen okolní texty, políčko zůstane na místě. */
 function patchSets(el) {
   const { it, s, ex } = target(el); const card = el.closest('.card');
-  card.querySelectorAll('.set').forEach((r) => { const x = it.sets[+r.dataset.j]; $('b', r).textContent = `${x.w == null ? '?' : fmt(x.w)} × ${fmt(x.r)}`; });
+  const warm = $('.warm', card); if (warm) warm.outerHTML = warmRow(ex, it.sets[0]?.w);
+  card.querySelectorAll('.set[data-j]').forEach((r) => { const x = it.sets[+r.dataset.j]; $('b', r).textContent = `${x.w == null ? '?' : fmt(x.w)} × ${fmt(x.r)}`; });
   const art = plateArt(ex, s.w); const old = $('.load', card);
   if (old) { if (art) old.outerHTML = art; } else if (art) $('.sets', card).insertAdjacentHTML('beforebegin', art);
   const sum = $('.ptitle .mut', card); if (sum) sum.textContent = s.w == null ? '' : `s tělem ${fmt(bodyweightAt(state, state.active.start) + s.w)} kg`;
@@ -257,9 +289,11 @@ function openFinish() {
   <fieldset><legend>Energie</legend><div class="seg">${[1, 2, 3].map((v) => `<button data-a="energy" data-v="${v}" aria-pressed="${f.energy === v}">${ENERGY[v]}</button>`).join('')}</div></fieldset>
   <label class="fl">Poznámka<textarea data-i="finNote" rows="2" placeholder="Co šlo dobře, co bolelo">${esc(f.note)}</textarea></label>
   <label class="fl">Délka v minutách<input inputmode="numeric" data-i="finDur" value="${fmt(f.dur)}">${f.late ? '<small>Počítám do poslední potvrzené série.</small>' : ''}</label>
-  ${diff ? `<label class="line"><span>Příště na ${TYPES[a.type]} načíst tyhle cviky</span><input type="checkbox" class="sw" data-i="finRoutine" ${f.routine ? 'checked' : ''}></label>` : ''}
+  ${diff ? `<label class="line"><span>Uložit jako můj klasický ${TYPES[a.type]}</span><input type="checkbox" class="sw" data-i="finRoutine" ${f.routine ? 'checked' : ''}></label>` : ''}
   <div class="stack"><button class="btn main xl" data-a="saveWorkout">Uložit trénink</button></div>`);
 }
+/** Osa, na kterou se po uložení tréninku nasunou kotouče v barvě dne. */
+const liftArt = (type) => `<div class="lift" aria-hidden="true" style="--c:var(--${type})">${[-1, 1].map((d) => `<span style="--d:${d}">${(d < 0 ? [2, 1, 0] : [0, 1, 2]).map((n) => `<i style="--n:${n}"></i>`).join('')}</span>`).join('')}</div>`;
 function saveWorkout() {
   const a = state.active; const f = ui.fin;
   const w = {
@@ -273,9 +307,9 @@ function saveWorkout() {
   if (edited) { closeSheet(); ui.tab = 'cal'; render(); toast('Změny uložené'); return; }
   render();
   const rec = newRecords(state, w); const n = w.items.reduce((x, i) => x + i.sets.length, 0);
-  sheet(() => `${head(`${TYPES[w.type]} je uložený`)}
+  sheet(() => `${head(`${TYPES[w.type]} je uložený`)}${liftArt(w.type)}
   <dl class="sum">${w.dur ? `<div><dt>Délka</dt><dd>${dur(w.dur)}</dd></div>` : ''}<div><dt>Série</dt><dd>${n}</dd></div><div><dt>Zvednuto</dt><dd>${(volume(state, w) / 1000).toFixed(1).replace('.', ',')} t</dd></div></dl>
-  ${rec.length ? `<h3>${rec.length === 1 ? 'Nový rekord' : `Nové rekordy: ${rec.length}`}</h3><ul class="plain">${rec.map((r) => `<li><b>${esc(exo(r.ex).name)}</b><span>${fmt(r.w)} × ${fmt(r.r)}<small>dřív ${fmt(r.old.w)} × ${fmt(r.old.r)}</small></span></li>`).join('')}</ul>` : ''}
+  ${rec.length ? `<h3>${rec.length === 1 ? 'Nový rekord' : `Nové rekordy: ${rec.length}`}</h3><ul class="plain recs" style="--act:var(--${w.type})">${rec.map((r) => `<li><b>${esc(exo(r.ex).name)}</b><span>${fmt(r.w)} × ${fmt(r.r)}<small>dřív ${fmt(r.old.w)} × ${fmt(r.old.r)}</small></span></li>`).join('')}</ul>` : ''}
   <div class="stack">${backupDue() ? '<button class="btn" data-a="backup">Uložit zálohu</button>' : ''}<button class="btn main" data-a="close">Hotovo</button></div>`);
 }
 
@@ -294,16 +328,17 @@ function picks(q) {
   return `<div class="list">${list.map((e) => { const l = sessionsOf(state, e.id).pop(); const t = l && topSet(l.sets); return `<button class="row" data-a="pick" data-id="${e.id}"><span class="grow"><b>${esc(e.name)}</b><small>${GROUPS[e.group]}</small></span>${t ? `<span class="mut end">${setLabel({ w: t.w, r: ownReps(t) })}</span>` : ''}</button>`; }).join('')}</div>
   <button class="btn" data-a="newEx" data-name="${esc(q)}">${icon('plus')}${q ? `Vytvořit „${esc(q)}“` : 'Vytvořit vlastní cvik'}</button>`;
 }
-const RANGES = [[4, 6, 'Síla'], [6, 10, 'Mezi'], [8, 12, 'Svaly']];
+const RANGES = [[4, 6, 'Komplexní'], [6, 8, 'Střední'], [8, 12, 'Izolovaný']];
 function openExForm(ex, after) {
-  const isNew = !ex; const d = ex ? { ...ex } : { id: `u-${uid()}`, name: openExForm.preset || '', group: DAY_GROUPS[openPicker.ctx?.type || 'other'][0], load: 'mach', repMin: 8, repMax: 12, step: 2.5, sets: 3 };
+  const isNew = !ex; const d = ex ? { ...ex } : { id: `u-${uid()}`, name: openExForm.preset || '', group: DAY_GROUPS[openPicker.ctx?.type || 'other'][0], load: 'mach', repMin: 8, repMax: 12, step: 2.5, sets: 2 };
   openExForm.ctx = { d, isNew, after };
   sheet(() => `${head(isNew ? 'Nový cvik' : 'Nastavení cviku')}
   <label class="fl">Název<input data-i="exf" data-f="name" value="${esc(d.name)}" autocomplete="off"></label>
   <label class="fl">Partie<select data-i="exf" data-f="group">${Object.entries(GROUPS).map(([k, n]) => `<option value="${k}" ${d.group === k ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
   <label class="fl">Co zvedáš<select data-i="exf" data-f="load">${Object.entries(LOADS).map(([k, n]) => `<option value="${k}" ${d.load === k ? 'selected' : ''}>${n.name} (${n.unit})</option>`).join('')}</select></label>
-  <fieldset><legend>Cíl opakování</legend><div class="seg">${RANGES.map(([a, b, n]) => `<button data-a="exRange" data-lo="${a}" data-hi="${b}" aria-pressed="${d.repMin === a && d.repMax === b}">${n}<small>${a} až ${b}</small></button>`).join('')}</div></fieldset>
-  <div class="fields two"><label>Přidávat po (kg)<input inputmode="decimal" data-i="exf" data-f="step" value="${fmt(d.step)}" ${d.load === 'db' ? 'disabled' : ''}></label><label>Počet sérií<input inputmode="numeric" data-i="exf" data-f="sets" value="${d.sets}"></label></div>
+  <fieldset><legend>Kolik opakování</legend><div class="seg">${RANGES.map(([a, b, n]) => `<button data-a="exRange" data-lo="${a}" data-hi="${b}" aria-pressed="${d.repMin === a && d.repMax === b}">${n}<small>${a} až ${b}</small></button>`).join('')}</div></fieldset>
+  <label class="fl">Přidat váhu od kolika opakování<input inputmode="numeric" data-i="exf" data-f="repMax" value="${d.repMax}"></label>
+  <div class="fields two"><label>Přidávat po (kg)<input inputmode="decimal" data-i="exf" data-f="step" value="${fmt(d.step)}" ${d.load === 'db' ? 'disabled' : ''}></label><label>Pracovní série<input inputmode="numeric" data-i="exf" data-f="sets" value="${d.sets}"></label></div>
   ${d.load === 'db' ? '<p class="why">Jednoručky přidávám podle seznamu v nastavení.</p>' : ''}
   <div class="stack"><button class="btn main" data-a="exSave">${isNew ? 'Vytvořit cvik' : 'Uložit cvik'}</button></div>`);
 }
@@ -453,7 +488,14 @@ const A = {
   obRemove: (d) => { const t = obDays()[ui.ob.step - 2].types; t.forEach((x) => { state.routines[x] = state.routines[x].filter((id) => id !== d.id); }); commit(); render({ keep: true }); },
   obAdd: (d) => openPicker(d.t, 'Přidat cvik', (id) => { state.routines[d.t].push(id); commit(); closeSheet(); render({ keep: true }); }, OB_DAYS.flat().flatMap((t) => state.routines[t])),
   // trénink
-  start: (d) => startWorkout(d.t, d.k),
+  choose: (d) => openChoose(d.t),
+  start: (d) => { closeSheet(); startWorkout(d.t); },
+  startLast: (d) => { const ids = lastOf(d.t).items.map((i) => i.ex); closeSheet(); startWorkout(d.t, null, ids); },
+  build: (d) => openBuild(d.t),
+  buildMode: (d) => openBuild(ui.build.t, d.v),
+  buildAgain: () => openBuild(ui.build.t, ui.build.mode, ui.build.ids),
+  buildSwap: (d) => { const b = ui.build; b.ids[+d.n] = nextFor(state, b.t, b.ids, +d.n); drawKeep(); },
+  buildStart: () => { const b = ui.build; closeSheet(); startWorkout(b.t, null, b.ids); },
   open: (d) => { state.active.open = +d.n; ui.editSet = null; ui.more = false; commit(); render({ keep: true }); showOpen(); },
   editSet: (d) => { ui.editSet = [+d.n, +d.j]; ui.more = false; render({ keep: true }); },
   more: () => { ui.more = true; render({ keep: true }); },
@@ -465,7 +507,7 @@ const A = {
     commit(); render({ keep: true });
   },
   doneSet: (d, el) => {
-    const { it, i, s } = target(el);
+    const { it, i, j, s } = target(el);
     if (s.w == null) { toast('Nejdřív zadej váhu'); $('.panel [data-f="w"][data-i]').focus(); return; }
     if (!(s.r > 0)) { toast('Zadej počet opakování'); return; }
     const was = s.done; s.done = true; s.t ??= Date.now(); ui.editSet = null; ui.more = false;
@@ -474,7 +516,10 @@ const A = {
       for (let k = 1; k < n; k++) { const q = (i + k) % n; if (a.items[q].sets.some((x) => !x.done)) { a.open = q; break; } }
       if (a.open === i) a.open = -1;
     }
-    commit(); render({ keep: true }); if (!was) showOpen();
+    commit(); render({ keep: true }); if (was) return;
+    // Hotový cvik se sbalí, proto se efekt ukáže na něm a na další se posune až potom.
+    const row = $(`.set[data-n="${i}"][data-j="${j}"]`); const el2 = row || $(`.item[data-n="${i}"]`);
+    el2?.classList.add('fx'); if (row) showOpen(); else setTimeout(showOpen, 550);
   },
   delSet: (d, el) => { const { it, j } = target(el); it.sets.splice(j, 1); ui.editSet = null; ui.more = false; if (!it.sets.length) state.active.items.splice(state.active.items.indexOf(it), 1); commit(); render({ keep: true }); },
   addSet: (d) => { const it = state.active.items[+d.n]; const l = it.sets[it.sets.length - 1]; it.sets.push({ w: l?.w ?? null, r: l?.r ?? 8 }); ui.editSet = null; commit(); render({ keep: true }); },
@@ -498,6 +543,8 @@ const A = {
   exRange: (d) => { const c = openExForm.ctx.d; c.repMin = +d.lo; c.repMax = +d.hi; drawKeep(); },
   exSave: () => {
     const { d, isNew, after } = openExForm.ctx; d.name = d.name.trim(); if (!d.name) { toast('Cvik potřebuje název'); return; }
+    // Ručně zadaná hranice: spodní počet z tlačítka se stejnou hranicí, jinak o kousek níž.
+    d.repMin = RANGES.find((r) => r[1] === d.repMax)?.[0] ?? Math.max(1, d.repMax - (d.repMax > 8 ? 4 : 2));
     if (isNew) state.exercises.push(d); else Object.assign(exo(d.id), d);
     commit(); after(d.id);
   },
@@ -548,7 +595,7 @@ const IN = {
   search: (el) => { $('#picks').innerHTML = picks(el.value); },
   finNote: (el) => { ui.fin.note = el.value; }, finDur: (el) => { const v = num(el.value); ui.fin.dur = v > 0 ? Math.round(v) : null; }, finRoutine: (el) => { ui.fin.routine = el.checked; },
   exNote: (el) => { state.active.items[+el.dataset.n].note = el.value; commit(); },
-  exf: (el) => { const d = openExForm.ctx.d; const f = el.dataset.f; if (f === 'step') d.step = num(el.value) > 0 ? num(el.value) : d.step; else if (f === 'sets') d.sets = Math.min(10, Math.max(1, Math.round(num(el.value) || 3))); else d[f] = el.value; if (f === 'load') drawKeep(); },
+  exf: (el) => { const d = openExForm.ctx.d; const f = el.dataset.f; if (f === 'step') d.step = num(el.value) > 0 ? num(el.value) : d.step; else if (f === 'sets') d.sets = Math.min(10, Math.max(1, Math.round(num(el.value) || 2))); else if (f === 'repMax') { d.repMax = num(el.value) >= 1 ? Math.min(30, Math.round(num(el.value))) : d.repMax; document.querySelectorAll('#sheet [data-a=exRange]').forEach((b) => b.setAttribute('aria-pressed', +b.dataset.hi === d.repMax)); } else d[f] = el.value; if (f === 'load') drawKeep(); },
   setVal: (el) => { const { it, j, s } = target(el); const v = num(el.value); if (el.dataset.f === 'w') setWeight(it, j, v == null ? null : Math.max(0, v)); else s.r = v == null ? null : Math.max(0, v); commit(); patchSets(el); },
   drop: (el) => { target(el).s.drop = el.checked || undefined; commit(); },
   obHeight: (el) => { state.profile.height = num(el.value); commit(); }, height: (el) => { state.profile.height = num(el.value); commit(); },

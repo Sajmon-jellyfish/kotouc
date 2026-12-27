@@ -19,7 +19,7 @@ Nahraj změněné soubory stejným způsobem. V `sw.js` zvyš číslo ve `VERSIO
 ## Soubory
 
 - `app.js` obrazovky a ovládání
-- `logic.js` doporučení váhy, rekordy a výpočty
+- `logic.js` doporučení váhy, skládání nového tréninku, rekordy a výpočty
 - `exercises.js` katalog cviků a výchozí dny
 - `store.js` ukládání, záloha a načtení
 - `chart.js` graf

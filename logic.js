@@ -1,4 +1,5 @@
-// Čisté výpočty bez vazby na obrazovku: doporučení váhy, rekordy, data.
+// Čisté výpočty bez vazby na obrazovku: doporučení váhy, rekordy, skládání tréninku, data.
+import { MOVES, GROUP_MOVES, SLOTS } from './exercises.js';
 
 export const DAY = 86400000;
 const p2 = (n) => String(n).padStart(2, '0');
@@ -17,7 +18,13 @@ export const plural = (n, one, few, many) => {
 
 /** Opakování, která zvedl sám. Série s neznámou dopomocí (x) se nepočítá vůbec. */
 export const ownReps = (s) => (s.x ? 0 : Math.max(0, (s.r || 0) - (s.help || 0)));
-export const counts = (s) => !s.drop && ownReps(s) > 0;
+export const counts = (s) => ownReps(s) > 0;
+/** Pracovní série. Dropset platí svojí první vahou, jen lehčí dojezd po těžší sérii se vynechá. */
+export function workSets(sets) {
+  const ok = sets.filter(counts);
+  const top = Math.max(...ok.filter((s) => !s.drop).map((s) => s.w));
+  return ok.filter((s) => !s.drop || s.w >= top);
+}
 export const e1rm = (w, r) => (r <= 0 ? 0 : r <= 1 ? w : w * (1 + r / 30));
 
 export function bodyweightAt(state, t) {
@@ -36,7 +43,7 @@ export function sessionsOf(state, exId, { baseline = true, skipId = null } = {})
     if (w.id === skipId) continue;
     for (const it of w.items) {
       if (it.ex !== exId) continue;
-      const sets = it.sets.filter(counts);
+      const sets = workSets(it.sets);
       if (sets.length) out.push({ t: w.start, sets, imported: !!w.imported, energy: w.energy, rating: w.rating, id: w.id });
     }
   }
@@ -85,6 +92,12 @@ export function lowerTo(ex, from, target, dumbbells) {
   for (let i = 0; i < 400 && w > target + 0.01 && w > 0; i++) w = prevWeight(ex, w, dumbbells);
   return w;
 }
+/** Rozcvičovací série: zhruba 60 % pracovní váhy. Null, když ji nejde spočítat. */
+export function warmup(ex, w, dumbbells) {
+  if (!(w > 0) || ex.load === 'body') return null;
+  const t = Math.max(ex.load === 'bar' ? 20 : 0, lowerTo(ex, w, w * 0.6, dumbbells));
+  return t > 0 && t < w ? { w: t, r: ex.repMax <= 6 ? 8 : ex.repMax <= 8 ? 10 : 12 } : null;
+}
 const round = (n) => Math.round(n * 100) / 100;
 const clamp = (n, a, b) => Math.min(b, Math.max(a, n));
 
@@ -121,9 +134,11 @@ export function recommend(state, ex, now = Date.now(), skipId = null) {
   const W = top.w;
   const topSets = last.sets.filter((s) => s.w === W);
 
-  // Kolik sérií: podle minula, u starých zápisů (jen nejtěžší série) podle nastavení cviku.
-  const plan = last.sets.map((s) => ({ w: s.w, r: Math.floor(ownReps(s)) || 1 }));
-  if (last.imported) while (plan.length < (ex.sets || 3)) plan.push({ ...plan[plan.length - 1] });
+  // Kolik pracovních sérií, určuje nastavení cviku. Když jich minule bylo víc, zůstanou ty nejtěžší.
+  const n = ex.sets || 2;
+  const keep = last.sets.map((s, i) => [s, i]).sort((a, b) => b[0].w - a[0].w || a[1] - b[1]).slice(0, n).sort((a, b) => a[1] - b[1]);
+  const plan = keep.map(([s]) => ({ w: s.w, r: Math.floor(ownReps(s)) || 1 }));
+  while (plan.length < n) plan.push({ ...plan[plan.length - 1] });
 
   const out = (kind, why, sets) => ({ kind, why, sets, last, top: { w: W, r: ownReps(top) } });
   const same = () => plan.map((s) => ({ ...s }));
@@ -165,26 +180,71 @@ export function recommend(state, ex, now = Date.now(), skipId = null) {
   // 4) Dlouho nedělaný cvik
   if (exGap > 42) return out('same', `Tenhle cvik jsi nedělal ${exGap} ${plural(exGap, 'den', 'dny', 'dní')}. Nejdřív potvrď minulou váhu.`, same());
 
-  // 5) Splněný horní počet opakování: přidej
-  const up = nextWeight(ex, W, db);
-  const bw = ex.load === 'body' ? bodyweightAt(state, now) : 0;
-  const jump = (up - W) / Math.max(1, W + bw);
-  const need = ex.repMax + (jump > 0.07 ? 2 : 0); // u velkého skoku (40 → 45 kg) chce víc opakování
-  if (topSets.every((s) => ownReps(s) >= need)) {
-    const pred = (r) => clamp(Math.floor(30 * (e1rm(W + bw, r) / (up + bw) - 1)), ex.repMin, ex.repMax);
+  // 5) Nejlepší těžká série dosáhla hranice cviku: přidej váhu, ne opakování.
+  // Ostatní těžké série nesmí spadnout pod spodní počet.
+  const need = ex.repMax;
+  if (ownReps(top) >= need && topSets.every((s) => ownReps(s) >= Math.min(ex.repMin, need))) {
+    const up = nextWeight(ex, W, db);
+    const bw = ex.load === 'body' ? bodyweightAt(state, now) : 0;
+    // Po velkém skoku (40 → 45 kg) čekej poctivě míň opakování.
+    const low = W + bw > 0 ? Math.min(ex.repMin, Math.max(3, ex.repMin - 3)) : ex.repMin;
+    const pred = (r) => clamp(Math.floor(30 * (e1rm(W + bw, r) / (up + bw) - 1)), low, need);
     const diff = up - W;
     const sets = plan.map((s) => (s.w === W ? { w: up, r: pred(s.r) }
       : { w: ex.load === 'db' ? nextWeight(ex, s.w, db) : round(s.w + diff), r: s.r }));
-    return out('up', `Splnil jsi ${need} opakování, přidej ${fmt(diff)} kg.`, sets);
+    const got = Math.floor(ownReps(top));
+    return out('up', `Minule ${got} opakování, hranice je ${need}. Přidej ${fmt(diff)} kg.`, sets);
   }
 
   // 6) Jinak stejná váha a jedno opakování navíc
   const sets = same();
   const i = sets.findIndex((s) => s.w === W && s.r < need);
   if (i >= 0) sets[i].r += 1;
-  const left = need > ex.repMax ? ` Další váha je o ${fmt(up - W)} kg těžší, proto chci ${need} opakování.` : '';
   const what = i > 0 ? `Stejná váha, v ${i + 1}. sérii přidej opakování.` : 'Stejná váha, zkus o opakování víc.';
-  return out('reps', `${what} Přidáš, až dáš ${need} v každé těžké sérii.${left}`, sets);
+  return out('reps', `${what} Váhu přidáš od ${need} opakování.`, sets);
+}
+
+// ---------- nový trénink ----------
+const moveOf = (ex) => MOVES[ex.id] || GROUP_MOVES[ex.group]?.[ex.repMax <= 8 ? 0 : 1];
+/** Cviky, které jel v posledních 90 dnech. Ostatní se berou jako nové. */
+export function knownIds(state, now = Date.now()) {
+  const ids = new Set();
+  for (const w of state.workouts) if (w.start > now - 90 * DAY) for (const it of w.items) ids.add(it.ex);
+  for (const [id, b] of Object.entries(state.baselines || {})) if (b.t > now - 90 * DAY) ids.add(id);
+  return ids;
+}
+const slotPool = (state, type, i, used) => state.exercises.filter((e) => !e.archived && !used.includes(e.id) && SLOTS[type][i].includes(moveOf(e)));
+
+/**
+ * Poskládá trénink podle kostry dne. mode: known = co jezdí, mix = dva nové cviky, new = hlavně nové.
+ * avoid = cviky z předchozího návrhu, aby další vypadal jinak.
+ */
+export function buildWorkout(state, type, mode, { now = Date.now(), rnd = Math.random, avoid = [] } = {}) {
+  const known = knownIds(state, now);
+  const last = state.workouts.filter((w) => w.type === type).pop()?.items.map((i) => i.ex) || [];
+  const slots = SLOTS[type].map((_, i) => i);
+  // V mixu zůstává první, nejtěžší cvik známý.
+  const canNew = slots.slice(1).filter((i) => slotPool(state, type, i, []).some((e) => !known.has(e.id)));
+  const fresh = mode === 'new' ? slots : mode === 'known' ? [] : canNew.map((i) => [rnd(), i]).sort((a, b) => a[0] - b[0]).slice(0, 2).map((x) => x[1]);
+  const ids = []; const moves = [];
+  for (const i of slots) {
+    const pool = slotPool(state, type, i, ids);
+    const want = pool.filter((e) => known.has(e.id) !== fresh.includes(i));
+    const from = want.length ? want : pool;
+    if (!from.length) continue;
+    const weigh = (e) => (moves.includes(moveOf(e)) ? 0.35 : 1) * (last.includes(e.id) ? 0.5 : 1) * (avoid.includes(e.id) ? 0.05 : 1);
+    let x = rnd() * from.reduce((s, e) => s + weigh(e), 0);
+    const ex = from.find((e) => (x -= weigh(e)) < 0) || from[from.length - 1];
+    ids.push(ex.id); moves.push(moveOf(ex));
+  }
+  return ids;
+}
+/** Další cvik na stejné místo v tréninku, postupně dokola. */
+export function nextFor(state, type, ids, n) {
+  const move = moveOf(state.exercises.find((e) => e.id === ids[n]));
+  const slot = SLOTS[type].findIndex((s, i) => i >= n && s.includes(move));
+  const pool = slotPool(state, type, slot, ids.filter((_, i) => i !== n));
+  return pool[(pool.findIndex((e) => e.id === ids[n]) + 1) % pool.length].id;
 }
 
 export const heaviest = (sets) => sets.reduce((a, b) => (b.w > a.w ? b : a));

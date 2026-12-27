@@ -24,7 +24,7 @@ async function idb(mode, fn) {
 
 export function fresh() {
   return {
-    version: 1, savedAt: 0, onboarded: false,
+    version: 2, savedAt: 0, onboarded: false,
     profile: { height: null, weight: null },
     settings: { dumbbells: [...DEFAULT_DUMBBELLS], backupAt: null },
     exercises: structuredClone(DEFAULT_EXERCISES),
@@ -32,9 +32,12 @@ export function fresh() {
     workouts: [], baselines: {}, body: [], food: [], active: null,
   };
 }
+/** Verze 2: tři série byly 1 rozcvičovací + 2 pracovní a střední cviky přidávají váhu od 8 místo od 10 opakování. */
+const upgrade = (e) => ({ ...e, ...(e.sets === 3 && { sets: 2 }), ...(e.repMin === 6 && e.repMax === 10 && { repMax: 8 }) });
 /** Doplní chybějící části, aby šla načíst i starší záloha. */
 export function normalize(s) {
   const f = fresh();
+  if (!(s.version >= 2)) s = { ...s, version: 2, ...(s.exercises && { exercises: s.exercises.map(upgrade) }) };
   const out = { ...f, ...s, profile: { ...f.profile, ...s.profile }, settings: { ...f.settings, ...s.settings }, routines: { ...f.routines, ...s.routines } };
   const have = new Set(out.exercises.map((e) => e.id));
   for (const e of f.exercises) if (!have.has(e.id)) out.exercises.push(e);
@@ -62,7 +65,7 @@ export function save(state) {
 
 export function mergeHistory(state, data) {
   const ids = new Set(state.exercises.map((e) => e.id));
-  for (const e of data.exercises || []) if (!ids.has(e.id)) state.exercises.push(e);
+  for (const e of data.exercises || []) if (!ids.has(e.id)) state.exercises.push(upgrade(e));
   const have = new Set(state.workouts.map((w) => w.id));
   let n = 0;
   for (const w of data.workouts || []) if (!have.has(w.id)) { state.workouts.push(w); n += 1; }
